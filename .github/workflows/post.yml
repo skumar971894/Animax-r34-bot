@@ -1,0 +1,29 @@
+name: r34-to-discord
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: r34-bot
+  cancel-in-progress: false
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - run: python main.py
+        env:
+          ROUTES: ${{ secrets.ROUTES }}
+          R34_USER_ID: ${{ secrets.R34_USER_ID }}
+          R34_API_KEY: ${{ secrets.R34_API_KEY }}
