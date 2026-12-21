@@ -5,17 +5,17 @@ MIN_SCORE = 20                 # default; a route can set "min_score"
 SCORE_FLOOR = 5                # lowest score used if a category runs dry
 AUTO_RELAX = True
 MIN_SIDE = 800                 # skip images smaller than this (pixels)
-MIN_GAP, MAX_GAP = 1200, 1800    # seconds between posts in one channel
-STAGGER_START = True
+MIN_GAP, MAX_GAP = 3600, 7200  # seconds between posts: 1 to 2 hours, random
+STAGGER_START = True           # spread the first posts of all channels
+STAGGER_SPREAD = 1800          # ...over this many seconds
 MAX_UPLOAD = 8_000_000
 WEBHOOK_NAME = ""
-EXTRA_QUERY = "-ai_generated"  # added to every search
+EXTRA_QUERY = ""               # AI-generated posts are allowed
 # any tag CONTAINING one of these words is rejected
 BLOCK_WORDS = ("loli", "shota", "child", "toddler", "infant", "baby",
                "underage", "minor", "teen", "preteen", "cub", "young",
                "aged_down", "kindergarten", "elementary")
 LOW_QUALITY = {"lowres", "jpeg_artifacts", "sketch", "unfinished",
-               "ai_generated", "ai-generated", "ai_assisted",
                "bad_anatomy", "bad_proportions", "bad_hands", "bad_feet"}
 # ----------------------------------------------------------
 
@@ -37,7 +37,7 @@ USER_ID = os.environ.get("R34_USER_ID", "").strip()
 API_KEY = os.environ.get("R34_API_KEY", "").strip()
 
 SESSION = requests.Session()
-SESSION.headers["User-Agent"] = "github-actions:r34-to-discord:v1.0"
+SESSION.headers["User-Agent"] = "github-actions:r34-to-discord:v1.1"
 _api = {"last": 0.0, "block": 0.0}
 
 
@@ -52,6 +52,7 @@ def git(*args):
 
 
 def sync_state():
+    """Pull the newest seen.json so a queued run never starts stale."""
     if not ON_GITHUB:
         return
     try:
@@ -115,6 +116,11 @@ def hook_state(state, url, delay):
     if k not in state["h"]:
         state["h"][k] = {"next": time.time() + delay, "posted": []}
     return state["h"][k]
+
+
+def soonest(state):
+    times = [h["next"] for h in state["h"].values()]
+    return min(times) if times else 0
 
 
 # ---------------- routes ----------------
@@ -294,6 +300,7 @@ def upload(hook, item_id, data, ext):
 
 
 def step_route(route, rt, state, now, stats):
+    """Posts at most one image per channel. True if saved state changed."""
     tags = route["tags"]
     hs = [hook_state(state, u, 0) for u in route["hooks"]]
     if any(h["next"] > now for h in hs):
@@ -361,7 +368,7 @@ def step_route(route, rt, state, now, stats):
     if sent:
         stats["posted"] += sent
         log(f"[{tags}] posted {item['id']} (score {item['score']}) to "
-            f"{sent} channel(s), next in about {int(gap)}s")
+            f"{sent} channel(s), next in about {int(gap / 60)} min")
     return True
 
 
@@ -380,13 +387,21 @@ def main():
     n = len(routes)
     keep = set()
     before = dict(state["h"])
+    spread = min(STAGGER_SPREAD, MAX_GAP)
     for i, r in enumerate(routes):
-        delay = (i / n) * MAX_GAP if (STAGGER_START and n > 1) else 0
+        delay = (i / n) * spread if (STAGGER_START and n > 1) else 0
         for u in r["hooks"]:
             keep.add(hook_key(u))
             hook_state(state, u, delay)
     state["h"] = {k: v for k, v in state["h"].items() if k in keep}
     dirty = set(state["h"]) != set(before)
+
+    # nothing due soon: finish in seconds instead of idling
+    if soonest(state) - time.time() > RUN_SECONDS:
+        log("Nothing due in this run window, exiting early")
+        if dirty:
+            checkpoint(state)
+        return
 
     rts = [{"queue": [], "score": r["min_score"], "retry": 0, "maxpid": 600}
            for r in routes]
@@ -408,6 +423,8 @@ def main():
                 checkpoint(state)
                 last_ckpt = time.time()
                 dirty = False
+            if soonest(state) >= end:
+                break
             time.sleep(TICK)
     finally:
         checkpoint(state)
